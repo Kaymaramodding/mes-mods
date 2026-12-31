@@ -70,8 +70,12 @@ async function notify(title, body, prio = 'default', tag = 'warning', id = '') {
 }
 
 // ---------- Lecture du site ----------
-const rowsOf = page => page.evaluate(() => [...document.querySelectorAll('table')].map(t => [...t.rows].map(r => ({
-  c: [...r.cells].map(x => x.innerText.trim()), h: [...r.querySelectorAll('a[href]')].map(a => a.getAttribute('href')) }))));
+const rowsOf = async page => (await Promise.all(page.frames().map(f => f.evaluate(() => [...document.querySelectorAll('table')].map(t => [...t.rows].map(r => ({ c: [...r.cells].map(x => x.innerText.replace(/\s+/g, ' ').trim()), h: [...r.querySelectorAll('a[href]')].map(a => a.getAttribute('href')) })))).catch(() => [])))).flat();
+// Coupe un tableau à sa ligne d'en-tête, même si un titre est écrit au-dessus
+const cut = (t, re) => { const i = t.findIndex(r => r.c.length > 1 && r.c.some(x => x.length < 60 && re.test(x))); return i < 0 ? null : t.slice(i); };
+const pick = (ts, re) => { for (const t of ts || []) { const c = cut(t, re); if (c) return c; } return null; };
+// En cas d'échec : décrit la forme de la page, jamais son contenu (journaux publics)
+const shape = async page => { try { const t = await rowsOf(page), x = (await Promise.all(page.frames().map(f => f.evaluate(() => document.body?.innerText || '').catch(() => '')))).join(' '), oui = re => re.test(x) ? 'oui' : 'non'; return ` [${new URL(page.url()).pathname}, cadres ${page.frames().length}, tableaux ${t.map(a => a.length + 'x' + Math.max(0, ...a.map(r => r.c.length))).join(' ') || 'aucun'}, last month ${oui(/last\s+month/i)}, current month ${oui(/current\s+month/i)}, euro ${oui(/€|EUR/)}, award ${oui(/award/i)}, subject ${oui(/subject/i)}, connexion ${await page.locator('input[type=password]').count() ? 'perdue' : 'ok'}]`; } catch { return ''; } };
 async function tableWith(page, url, test) {
   for (let i = 0; i < 2; i++) {
     await page.goto(SITE + url, { waitUntil: 'domcontentloaded', timeout: 60000 });
@@ -180,17 +184,17 @@ function parseMods(tables, old) {
   if (mods.length !== n || mods.reduce((a, m) => a + m.downloads, 0) !== total) throw new Error('total');
   return { mods, total };
 }
-const eur = s => Number((s.match(/(-?[\d.,]+)\s*€/)?.[1] || '0').replace(',', ''));
+const eur = s => Number((s.match(/(-?\d[\d.,]*)\s*(?:€|EUR)/)?.[1] || s.match(/(?:€|EUR)\s*(-?\d[\d.,]*)/)?.[1] || '0').replace(',', ''));
 function parseMoney(tables, now, old) {
-  const live = tables.find(t => /last month/i.test(t[0]?.c.join('|'))), pay = tables.find(t => /^month$/i.test(t[0]?.c[0] || '') && /amount/i.test(t[0].c.join('|')));
+  const live = pick(tables, /last\s*month/i), pay = tables.map(t => cut(t, /^month$/i)).find(t => t && t[0].c.some(x => /amount/i.test(x)));
   if (!live) return null;
-  const L = live[0].c.findIndex(h => /last month/i.test(h)), per = {};
-  for (const r of live) { const id = r.h.join(' ').match(/modId=(\d+)/)?.[1]; if (id) per[id] = { last: eur(r.c[L]), cur: eur(r.c[L + 1]), total: eur(r.c[L + 2]) }; }
-  const T = live.find(r => /^total$/i.test(r.c[0])); if (!T) return null;
+  const L = live[0].c.findIndex(h => /last\s*month/i.test(h)), W = live[0].c.length, per = {};
+  for (const r of live) { const id = r.h.join(' ').match(/modId=(\d+)/)?.[1], q = r.c.length === W ? L : r.c.length - 3; if (id && r.c.length > 3) per[id] = { last: eur(r.c[q]), cur: eur(r.c[q + 1]), total: eur(r.c[q + 2]) }; }
+  const T = live.find(r => /^total\b/i.test(r.c[0] || '') && r.c.length > 2); if (!T || !Object.keys(per).length) return null;
   const k = T.c.length - 3, out = { at: now.at, month: now.date.slice(0, 7), last: eur(T.c[k]), cur: eur(T.c[k + 1]), total: eur(T.c[k + 2]), per };
   if (Math.abs(Object.values(per).reduce((a, x) => a + x.total, 0) - out.total) > 0.02 + 0.01 * Object.keys(per).length) return null;   // chaque mod est arrondi au centime
   const mo = Object.fromEntries((old?.months || []).map(x => [x.m, x.v]));
-  if (pay) { const A = pay[0].c.findIndex(h => /amount/i.test(h)); for (const r of pay) { const m = r.c[0].match(/^(\d{1,2})\/(\d{4})$/); if (m) mo[`${m[2]}-${m[1].padStart(2, '0')}`] = eur(r.c[A]); } }
+  if (pay) { const A = pay[0].c.findIndex(h => /amount/i.test(h)), Q = pay[0].c.findIndex(h => /^month$/i.test(h)); for (const r of pay) { const m = (r.c[Q] || '').match(/^(\d{1,2})\/(\d{4})$/); if (m) mo[`${m[2]}-${m[1].padStart(2, '0')}`] = eur(r.c[A]); } }
   out.months = Object.entries(mo).map(([m, v]) => ({ m, v })).sort((a, b) => a.m < b.m ? 1 : -1);
   return out;
 }
@@ -278,13 +282,14 @@ try {
       db.events = db.events.slice(0, 300);
 
       // Gains : à chaque relevé
-      const mt = await tableWith(page, '/rewards.php?page=rewards', t => /last month/i.test(t[0]?.c.join('|'))), mo = mt && parseMoney(mt, now, db.extras.money);
+      const mt = await tableWith(page, '/rewards.php?page=rewards', t => !!cut(t, /last\s*month/i) && t.some(r => /modId=/.test(r.h.join(' ')))), mo = mt && parseMoney(mt, now, db.extras.money);
       if (mo) { const w = db.extras.money; mo.moved = w && w.cur === mo.cur && w.total === mo.total ? w.moved || w.at : now.at; console.log('Gains : lus, ' + (mo.moved === now.at ? 'montant nouveau.' : 'montant inchangé chez GIANTS.')); db.extras.money = mo; }
-      else console.log('::warning title=Gains non lus::' + (mt ? 'Le tableau des gains ne correspond pas à son total.' : "La page des gains n'a pas répondu."));
+      else console.log('::warning title=Gains non lus::' + (mt ? 'Le tableau des gains ne correspond pas à son total.' : "Le tableau des gains est introuvable.") + await shape(page));
       // Une fois par jour à partir de 20 h (et au premier lancement) : récompenses, bilan
       const soir = now.hour >= 20 && db.bilan !== now.date;
       if (soir || manual || !db.extras.awards) {
-        const at = await tableWith(page, '/awards.php?page=awards', t => /award/i.test(t[0]?.c[0] || '')), aw = at?.find(t => /award/i.test(t[0]?.c[0] || ''));
+        const at = await tableWith(page, '/awards.php?page=awards', t => !!cut(t, /^award/i)), aw = pick(at, /^award/i);
+        if (!aw) console.log('::warning title=Récompenses non lues::Tableau introuvable.' + await shape(page));
         if (aw) {
           const list = aw.slice(1).map(r => ({ name: r.c[0], status: r.c[1], date: /^\d{4}-/.test(r.c[2]) ? r.c[2] : '' }));
           for (const x of db.extras.awards?.list || []) { const y = list.find(z => z.name === x.name); if (y && y.status !== x.status) { const n = 'Récompense ' + (AWN[y.name] || y.name), t = AWS[y.status] || y.status; ev({ id: 'award', name: n, text: t }); alerts.push([n, t, 'high', 'trophy']); } }
@@ -293,7 +298,8 @@ try {
       }
       // Messages : une fois par heure
       if (complet) {
-      const it = await tableWith(page, '/messenger.php?page=messenger', t => /subject/i.test(t[0]?.c[0] || '')), ib = it?.find(t => /subject/i.test(t[0]?.c[0] || ''));
+      const it = await tableWith(page, '/messenger.php?page=messenger', t => !!cut(t, /^subject/i)), ib = pick(it, /^subject/i);
+      if (!ib) console.log('::warning title=Messages non lus::Tableau introuvable.' + await shape(page));
       if (ib) {
         const list = ib.slice(1).filter(r => /ticketId=\d+/.test(r.h.join(' '))).filter((r, i, t) => !(i && r.c[1] === '-' && r.c[3] === t[i - 1].c[3])).slice(0, 10).map(r => ({ id: r.h.join(' ').match(/ticketId=(\d+)/)[1], subject: r.c[0], mod: r.c[1] === '-' ? '' : r.c[1], replies: num(r.c[2]) || 0, date: r.c[3].slice(0, 16) }));
         const was = db.extras.inbox?.list; if (was) { const mx = Math.max(0, ...was.map(x => +x.id)); for (const x of list) { const y = was.find(z => z.id === x.id); if (y ? x.replies > y.replies : +x.id > mx) { ev({ id: 'msg', name: 'Message GIANTS', text: x.subject }); alerts.push(['Message GIANTS', x.subject, 'high', 'envelope']); } } }
