@@ -69,8 +69,8 @@ jobs:
         run: |
           cd donnees
           git init -q -b donnees
-          git config user.name "releve"
-          git config user.email "releve@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data.enc
           git commit -q -m "Relevé"
           git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" donnees
@@ -89,8 +89,8 @@ jobs:
           fi
           cp -r nouvelles/. images/
           cd images
-          git config user.name "releve"
-          git config user.email "releve@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           git diff --cached --quiet || { git commit -q -m "Images"; git push -q "$url" images; }
         env:
