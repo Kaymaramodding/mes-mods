@@ -1,0 +1,104 @@
+name: Relevé ModHub
+
+on:
+  schedule:
+    - cron: '56 * * * *'          # chaque heure, jour et nuit
+    - cron: '11,26,41 5-21 * * *'  # en plus, toutes les 15 min de 8 h à 22 h (heure de Paris)
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: releve
+  cancel-in-progress: false
+
+jobs:
+  horaire:
+    runs-on: ubuntu-24.04
+    outputs:
+      go: ${{ steps.h.outputs.go }}
+    steps:
+      - id: h
+        env:
+          LIGNE: ${{ github.event.schedule }}
+        run: |
+          h=$(TZ=Europe/Paris date +%-H); go=oui
+          case "$LIGNE" in 11,26,41*) if [ "$h" -lt 8 ] || [ "$h" -ge 22 ]; then go=non; fi;; esac
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+
+  releve:
+    needs: horaire
+    if: needs.horaire.outputs.go == 'oui'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Préparer
+        run: |
+          npm install --no-save --no-audit --no-fund playwright-core@1.63.0
+          mkdir -p donnees
+          code=0; git ls-remote --exit-code origin refs/heads/donnees > /dev/null || code=$?
+          if [ "$code" = 0 ]; then
+            git fetch --depth=1 origin donnees
+            git show FETCH_HEAD:data.enc > donnees/data.enc
+          elif [ "$code" != 2 ]; then
+            echo "Impossible de lire les anciennes données, arrêt par sécurité."; exit 1
+          fi
+
+      - name: Attendre le quart d'heure pile
+        if: github.event_name == 'schedule'
+        run: |
+          s=$(( 900 - $(date +%s) % 900 ))
+          if [ "$s" -le 300 ]; then sleep "$s"; fi
+
+      - name: Relever
+        env:
+          MODHUB_EMAIL: ${{ secrets.MODHUB_EMAIL }}
+          MODHUB_PASSWORD: ${{ secrets.MODHUB_PASSWORD }}
+          APP_CODE: ${{ secrets.APP_CODE }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          DEPART: ${{ secrets.DEPART }}
+          EVENEMENT: ${{ github.event_name }}
+          APP_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+        run: node releve.mjs
+
+      - name: Enregistrer les données chiffrées
+        run: |
+          cd donnees
+          git init -q -b donnees
+          git config user.name "releve"
+          git config user.email "releve@users.noreply.github.com"
+          git add data.enc
+          git commit -q -m "Relevé"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" donnees
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Enregistrer les images des mods
+        continue-on-error: true
+        run: |
+          [ -d nouvelles ] || { echo "Pas de nouvelle image."; exit 0; }
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if git ls-remote --exit-code "$url" refs/heads/images > /dev/null; then
+            git clone -q --depth=1 --branch images "$url" images
+          else
+            git init -q -b images images
+          fi
+          cp -r nouvelles/. images/
+          cd images
+          git config user.name "releve"
+          git config user.email "releve@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || { git commit -q -m "Images"; git push -q "$url" images; }
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Garder les relevés actifs
+        if: always()
+        continue-on-error: true
+        run: gh workflow enable releve.yml --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
