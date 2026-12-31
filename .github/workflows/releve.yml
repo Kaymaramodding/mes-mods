@@ -1,10 +1,14 @@
 name: Relevé ModHub
 
 on:
+  workflow_dispatch:              # réveil extérieur toutes les 15 min, ou bouton Run workflow
+    inputs:
+      auto:
+        description: Laisse vide
+        required: false
+        default: ''
   schedule:
-    - cron: '56 * * * *'          # chaque heure, jour et nuit
-    - cron: '11,26,41 5-21 * * *'  # en plus, toutes les 15 min de 8 h à 22 h (heure de Paris)
-  workflow_dispatch:
+    - cron: '56 * * * *'          # secours de GitHub, une fois par heure
 
 permissions:
   contents: write
@@ -22,10 +26,13 @@ jobs:
     steps:
       - id: h
         env:
-          LIGNE: ${{ github.event.schedule }}
+          AUTO: ${{ inputs.auto }}
         run: |
-          h=$(TZ=Europe/Paris date +%-H); go=oui
-          case "$LIGNE" in 11,26,41*) if [ "$h" -lt 8 ] || [ "$h" -ge 22 ]; then go=non; fi;; esac
+          h=$(TZ=Europe/Paris date +%-H); m=$(TZ=Europe/Paris date +%-M); go=oui
+          # La nuit (22 h à 8 h), on garde seulement le relevé de l'heure pile
+          if [ "$AUTO" = oui ] && [ "$m" -ge 12 ]; then
+            if [ "$h" -lt 8 ] || [ "$h" -ge 22 ]; then go=non; fi
+          fi
           echo "go=$go" >> "$GITHUB_OUTPUT"
 
   releve:
@@ -48,12 +55,6 @@ jobs:
             echo "Impossible de lire les anciennes données, arrêt par sécurité."; exit 1
           fi
 
-      - name: Attendre le quart d'heure pile
-        if: github.event_name == 'schedule'
-        run: |
-          s=$(( 900 - $(date +%s) % 900 ))
-          if [ "$s" -le 300 ]; then sleep "$s"; fi
-
       - name: Relever
         env:
           MODHUB_EMAIL: ${{ secrets.MODHUB_EMAIL }}
@@ -61,7 +62,7 @@ jobs:
           APP_CODE: ${{ secrets.APP_CODE }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           DEPART: ${{ secrets.DEPART }}
-          EVENEMENT: ${{ github.event_name }}
+          EVENEMENT: ${{ inputs.auto == 'oui' && 'schedule' || github.event_name }}
           APP_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
         run: node releve.mjs
 
