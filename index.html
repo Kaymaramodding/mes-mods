@@ -125,7 +125,7 @@ footer{color:var(--soft);font-size:14px;padding:30px 0 50px}
 .tip{border:2px solid var(--ink);border-radius:6px;padding:12px 14px;margin-top:16px}
 .ln{border-top:1px solid var(--line);padding:12px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 14px}.ln b{font-weight:600}.ln span{text-align:right;font-weight:800}.ln small{grid-column:1/-1;color:var(--soft);font-size:14px}
 </style>
-<section id="gains-mois" hidden class="card"><h2>Mes gains</h2><div class="big num" id="mt"></div>
+<section id="gains-mois" hidden class="card"><h2>Mes gains</h2><div class="big num" id="mt"></div><p class="sub" id="mu"></p>
 <div id="mb"></div><div class="ax" id="mx"></div><p id="ms" class="num"></p></section>
 <section id="paliers"><div class="two"><div class="card"><h2>Prochains paliers</h2><p class="sub">Dates estimées au rythme des dernières semaines.</p><div id="pa" class="num"></div></div>
 <div class="card"><h2>Récompenses GIANTS</h2><div id="aw"></div></div></div></section>
@@ -320,6 +320,7 @@ function list(){
 function money(){
   const m=ex.money;$('gains-mois').hidden=!m;if(!m)return;
   $('mt').innerHTML=[[EU(m.cur),'en '+MO(m.month)+' (en cours)'],[EU(m.last),'le mois d\'avant'],[EU(m.total),'depuis le début']].map(x=>`<div><b>${E(x[0])}</b>${E(x[1])}</div>`).join('');
+  $('mu').textContent=m.at?'Lu chez GIANTS '+T(m.at)+'.'+(m.moved&&m.moved!==m.at?' Montant inchangé depuis '+T(m.moved)+'.':''):'';
   const l=[...m.months.filter(x=>x.m!==m.month&&x.m>='2025-09'),{m:m.month,v:m.cur,now:1}].sort((a,b)=>a.m<b.m?-1:1).slice(-18),mx=Math.max(1,...l.map(x=>x.v)),s=l.some(x=>x.m===msel)?msel:m.month,c=l.find(x=>x.m===s);
   $('mb').innerHTML=l.map(x=>`<button data-m="${E(x.m)}" class="${x.now?'now':''}" aria-pressed="${x.m===s}" aria-label="${E(MO(x.m)+' : '+EU(x.v))}"><i style="height:${x.v/mx*100}%"></i></button>`).join('');
   $('mx').innerHTML=`<span>${E(MO(l[0].m))}</span><span>${E(MO(l.at(-1).m))}</span>`;

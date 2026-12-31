@@ -188,7 +188,7 @@ function parseMoney(tables, now, old) {
   for (const r of live) { const id = r.h.join(' ').match(/modId=(\d+)/)?.[1]; if (id) per[id] = { last: eur(r.c[L]), cur: eur(r.c[L + 1]), total: eur(r.c[L + 2]) }; }
   const T = live.find(r => /^total$/i.test(r.c[0])); if (!T) return null;
   const k = T.c.length - 3, out = { at: now.at, month: now.date.slice(0, 7), last: eur(T.c[k]), cur: eur(T.c[k + 1]), total: eur(T.c[k + 2]), per };
-  if (Math.abs(Object.values(per).reduce((a, x) => a + x.total, 0) - out.total) > 0.05) return null;
+  if (Math.abs(Object.values(per).reduce((a, x) => a + x.total, 0) - out.total) > 0.02 + 0.01 * Object.keys(per).length) return null;   // chaque mod est arrondi au centime
   const mo = Object.fromEntries((old?.months || []).map(x => [x.m, x.v]));
   if (pay) { const A = pay[0].c.findIndex(h => /amount/i.test(h)); for (const r of pay) { const m = r.c[0].match(/^(\d{1,2})\/(\d{4})$/); if (m) mo[`${m[2]}-${m[1].padStart(2, '0')}`] = eur(r.c[A]); } }
   out.months = Object.entries(mo).map(([m, v]) => ({ m, v })).sort((a, b) => a.m < b.m ? 1 : -1);
@@ -277,10 +277,13 @@ try {
       if (Object.keys(c).length) db.reads.push({ at: now.at, total, d: c });
       db.events = db.events.slice(0, 300);
 
-      // Une fois par jour à partir de 20 h (et au premier lancement) : gains, récompenses, bilan
+      // Gains : à chaque relevé
+      const mt = await tableWith(page, '/rewards.php?page=rewards', t => /last month/i.test(t[0]?.c.join('|'))), mo = mt && parseMoney(mt, now, db.extras.money);
+      if (mo) { const w = db.extras.money; mo.moved = w && w.cur === mo.cur && w.total === mo.total ? w.moved || w.at : now.at; console.log('Gains : lus, ' + (mo.moved === now.at ? 'montant nouveau.' : 'montant inchangé chez GIANTS.')); db.extras.money = mo; }
+      else console.log('::warning title=Gains non lus::' + (mt ? 'Le tableau des gains ne correspond pas à son total.' : "La page des gains n'a pas répondu."));
+      // Une fois par jour à partir de 20 h (et au premier lancement) : récompenses, bilan
       const soir = now.hour >= 20 && db.bilan !== now.date;
-      if (soir || manual || !db.extras.money?.at || !db.extras.awards) {
-        const mt = await tableWith(page, '/rewards.php?page=rewards', t => /last month/i.test(t[0]?.c.join('|'))), mo = mt && parseMoney(mt, now, db.extras.money); if (mo) db.extras.money = mo;
+      if (soir || manual || !db.extras.awards) {
         const at = await tableWith(page, '/awards.php?page=awards', t => /award/i.test(t[0]?.c[0] || '')), aw = at?.find(t => /award/i.test(t[0]?.c[0] || ''));
         if (aw) {
           const list = aw.slice(1).map(r => ({ name: r.c[0], status: r.c[1], date: /^\d{4}-/.test(r.c[2]) ? r.c[2] : '' }));
