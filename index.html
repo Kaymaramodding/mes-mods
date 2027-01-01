@@ -205,7 +205,7 @@ const sg=e=>SG[e.text?'at':/review/i.test(e.to)?'no':/pending\s*release|live/i.t
 const COL={ok:'#2fc26d',no:'#ff5263',wait:'#5b9dff'};
 function ago(a){const h=(new Date(cur.at)-new Date(a))/36e5;return h<1?'il y a moins d\'une heure':h<24?'il y a '+Math.round(h)+' h':'il y a '+Math.round(h/24)+(Math.round(h/24)>1?' jours':' jour')}
 function news(){
-  const b=vu.get();if(!b){vu.set(snap());return}
+  const b=vu.get();if(!b){vu.set({...snap(),auto:1});return}
   const g=cur.total-b.total,ev=events.filter(e=>e.at>b.at),one={};for(const e of ev){const k=(e.id||e.name)+(e.text?'t':'s');if(!one[k])one[k]=e}
   const rank=e=>e.text?(/^mis en avant/i.test(e.text)?-1:/bonus/i.test(e.text)?2:4):/review/i.test(e.to)?1:/pending\s*release|live/i.test(e.to)?0:3,L1=Object.values(one).sort((a,c)=>rank(a)-rank(c)||(a.at<c.at?1:-1));
   if(g<=0&&!L1.length){$('news').className='';shown=0;return}
@@ -213,7 +213,7 @@ function news(){
   const line=(c,n,t,i)=>`<div class="nl" style="animation-delay:${(.2+i*.1).toFixed(1)}s">${c}<span><b>${E(n)}</b>${E(t)}</span></div>`;
   const rows=L1.slice(0,8).map(e=>[sg(e),e.name,e.text||S(e.to)]).concat(top.length?[[SG.at,top.length>1?'Les plus téléchargés':top[0].m.name,top.length>1?top.map(x=>x.m.name+' '+P(x.g)).join(', '):P(top[0].g)]]:[]);
   $('nw').innerHTML=`<p>Depuis ta dernière visite, ${E(ago(b.at))}</p><strong class="num">${E(P(Math.max(0,g)))} téléchargements</strong>${rows.map((x,i)=>line(...x,i)).join('')}<button id="ok">J'ai vu</button>`;
-  $('ok').onclick=()=>{vu.set(snap());shown=0;$('news').className=''};
+  $('ok').onclick=()=>{vu.set(snap());shown=0;$('news').className='';sync.push()};
   if(shown!==cur.at){shown=cur.at;requestAnimationFrame(()=>requestAnimationFrame(()=>$('news').className='on'))}
 }
 function head(){
@@ -283,13 +283,13 @@ function fiche(){
   if(e)o.push(c('Gains',`<dl class="kv num"><dt>Ce mois-ci</dt><dd>${E(EU(e.cur))}</dd><dt>Le mois d'avant</dt><dd>${E(EU(e.last))}</dd><dt>Depuis le début</dt><dd>${E(EU(e.total))}</dd></dl>`));
   if(f.updated&&!up){const n=Math.floor((Date.now()-D(f.updated))/864e5),ok=n>=28,q=new Date(+D(f.updated)+28*864e5);o.push(c('Prochaine mise à jour',`<div class="pb${ok?' ok':''}"><i style="width:${Math.max(4,Math.min(100,n/28*100))}%"></i></div><p>${ok?'<b>Possible maintenant.</b> Les 4 semaines demandées par GIANTS sont passées depuis le '+E(L(day(q),{day:'numeric',month:'long'}))+'.':'<b>Encore '+(28-n)+(28-n>1?' jours':' jour')+'.</b> Petite mise à jour possible à partir du '+E(L(day(q),{day:'numeric',month:'long'}))+'.'} Un gros bug peut être corrigé avant.</p>`))}
   if(!f.steps?.length)o.push(c('Parcours de test','<p class="sub">Rien d\'enregistré pour l\'instant. Les étapes de la prochaine version s\'ajouteront ici toutes seules.</p>'));else o.push(c('Parcours de test',`<ol class="tl">${f.steps.map(x=>`<li class="${/ligne/i.test(x.t)?'g':/refus/i.test(x.t)?'n':''}"><b>${E(x.t)}</b><small>${E(L(x.d,{day:'numeric',month:'long'}))}${x.n?', '+E(x.n):''}</small></li>`).join('')}</ol>`));
-  o.push(c('Mes notes',`<textarea id="note" aria-label="Mes notes sur ce mod" placeholder="À corriger, idées, retours des joueurs..."></textarea><p class="sub" style="font-size:14px">Enregistrées sur cet appareil.</p>`));
+  o.push(c('Mes notes',`<textarea id="note" aria-label="Mes notes sur ce mod" placeholder="À corriger, idées, retours des joueurs..."></textarea><p id="nsy" class="sub" style="font-size:14px">Enregistrées sur cet appareil.</p>`));
   if(f.version)o.push(c('Infos',`<dl class="kv">${[['Version',f.version],[/^1\.0\.0\.0$/.test(f.version)?'Sortie':'Version du',L(f.released)],['Taille',f.size],['Catégorie',f.category],['Plateformes',f.platform],['Auteur',f.author],['Fichier',f.file]].filter(x=>x[1]).map(x=>`<dt>${x[0]}</dt><dd>${E(x[1])}</dd>`).join('')}</dl>`));
   if(f.shots?.length>1)o.push(c('Captures d\'écran',`<div class="gal">${f.shots.map((u,i)=>`<img alt="Capture ${i+1}" src="${E(u)}">`).join('')}</div>`,1));
   if(f.desc)o.push(c('',`<details><summary>Lire la description</summary><p class="ds">${E(f.desc)}</p></details>`,1));
   o.push(`<div class="lk w">${nt?'':'<a target="_blank" rel="noopener" href="https://www.farming-simulator.com/mod.php?mod_id='+encodeURIComponent(fic)+'&title='+(m.game==='FS22'?'fs2022':'fs2025')+'">Voir la page publique</a>'}<a target="_blank" rel="noopener" href="https://modhub.giants-software.com/mod.php?modId=${encodeURIComponent(fic)}">Ouvrir dans mon espace moddeur</a></div>`);
   if($('fiche').dataset.k===fic+cur.at)return;$('fiche').dataset.k=fic+cur.at;
-  $('fiche').innerHTML=o.join('');const K='modhub-note-'+fic,t=$('note');try{t.value=localStorage.getItem(K)||''}catch{}if(!t.value&&f.note)t.value=f.note;t.oninput=()=>{try{localStorage.setItem(K,t.value)}catch{}};
+  $('fiche').innerHTML=o.join('');const t=$('note'),id=fic;t.value=sync.note(id)||f.note||'';t.oninput=()=>sync.write(id,t.value);t.onblur=()=>sync.push();sync.say();
 }
 let back=0;
 function route(){const k=location.hash.match(/^#mod-(\d+)$/)?.[1]||'';if(k===fic)return;if(k&&!fic)back=scrollY;fic=k;mod=live().some(x=>x.id===k)?k:'';$('pick').value=mod;anim=true;$('fiche').dataset.k='';fiche();all();scrollTo(0,k?0:back)}
@@ -352,6 +352,41 @@ $('dt').onchange=e=>{if(!e.target.value)return;sel=e.target.value;past();chart()
 $('chart').onpointerdown=$('chart').onpointermove=e=>{if(!pts.length||(e.type==='pointermove'&&e.pointerType==='mouse'&&!e.buttons))return;const x=e.clientX-$('chart').getBoundingClientRect().left,p=pts.reduce((a,b)=>Math.abs(b.x-x)<Math.abs(a.x-x)?b:a);mark(p);sel=p.day;$('dt').value=sel;past()};
 const ro=new ResizeObserver(chart);ro.observe($('chart'));
 const un=x=>Uint8Array.from(atob(x),c=>c.charCodeAt(0)),K='modhub-cle';
+// Notes et « J'ai vu » partagés entre appareils : dépôt privé séparé, contenu chiffré
+const sync=(()=>{
+  const P='modhub-note-',g=k=>{try{return localStorage.getItem(k)}catch{return mem[k]??null}},w=(k,v)=>{mem[k]=v;try{localStorage.setItem(k,v)}catch{}},mem={},b64=b=>{let s='';for(const x of new Uint8Array(b))s+=String.fromCharCode(x);return btoa(s)};
+  let cf=null,key=null,state='',busy=null,again=false,tm=0,typed=0;
+  const times=()=>{try{return JSON.parse(g('modhub-nm')||'{}')}catch{return{}}},note=id=>g(P+id)||'';
+  const put=(id,t,m)=>{w(P+id,t);const o=times();o[id]=m;w('modhub-nm',JSON.stringify(o))};
+  const ids=()=>{const o=new Set(Object.keys(times()));try{for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);if(k.startsWith(P))o.add(k.slice(P.length))}}catch{}return[...o]};
+  const say=()=>{const e=$('nsy');if(e)e.textContent=!cf?'Enregistrées sur cet appareil.':{ok:'Partagées entre tes appareils.',go:'Synchronisation...',non:'Synchronisation refusée : la clé des notes est à refaire. Ta note est gardée sur cet appareil.'}[state]||'Gardées sur cet appareil, partage dès que la connexion revient.'};
+  const url=()=>`${cf.api||'https://api.github.com'}/repos/${cf.r}/contents/notes.enc`,hd=()=>({Authorization:'Bearer '+cf.t,Accept:'application/vnd.github+json'});
+  async function read(){const q=await fetch(url(),{headers:hd(),cache:'no-store'});if(q.status===404)return{sha:null,d:{notes:{},seen:null}};if(!q.ok)throw q.status;
+    const j=await q.json();let d={notes:{},seen:null};if(j.content){const e=JSON.parse(atob(j.content.replace(/\s/g,'')));try{d=JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:un(e.iv)},key,un(e.data))))}catch{}}return{sha:j.sha,d}}
+  function merge(d){ // la version la plus récente gagne ; deux vieilles notes différentes sont gardées toutes les deux
+    let send=false,got=false;const T=times();d.notes??={};
+    for(const id of new Set([...ids(),...Object.keys(d.notes)])){const l=note(id),m=T[id]||0,x=d.notes[id];
+      if(!x){if(l||m){const n=m||Date.now();put(id,l,n);d.notes[id]={t:l,m:n};send=true}}
+      else if(x.t===l){if(m!==x.m)put(id,l,x.m)}
+      else if(!m&&l){const t=x.t.trim()?x.t.replace(/\s+$/,'')+'\n'+l:l,n=Date.now();put(id,t,n);d.notes[id]={t,m:n};send=got=true}
+      else if(x.m>m){put(id,x.t,x.m);got=true}
+      else{d.notes[id]={t:l,m};send=true}}
+    const a=vu.get(),b=d.seen,at=v=>v?Date.parse(v.at):0;
+    if(b&&(!a||a.auto||at(b)>at(a))){if(!a||a.at!==b.at||a.auto){vu.set(b);got=true}}else if(a&&!a.auto&&at(a)>at(b)){d.seen=a;send=true}
+    return{send,got}}
+  async function run(){
+    if(!cf)return;if(busy){again=true;return busy}
+    busy=(async()=>{state='go';say();try{
+      for(let i=0;i<4;i++){const{sha,d}=await read(),m=merge(d);if(m.got){paint();if(cur)news()}if(!m.send){state='ok';break}
+        const iv=crypto.getRandomValues(new Uint8Array(12)),data=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(d)));
+        const q=await fetch(url(),{method:'PUT',headers:{...hd(),'Content-Type':'application/json'},body:JSON.stringify({message:'Notes',content:btoa(JSON.stringify({v:1,iv:b64(iv),data:b64(data)})),...(sha?{sha}:{})})});
+        if(q.ok){state='ok';break}if(q.status!==409&&q.status!==422)throw q.status;await new Promise(z=>setTimeout(z,300+i*500))}
+      if(state==='go')state='att'}catch(e){state=[401,403,404].includes(e)?'non':'att'}say()})();
+    await busy;busy=null;if(again){again=false;return run()}}
+  function paint(){const t=$('note');if(t&&fic&&!(document.activeElement===t&&Date.now()-typed<4000)){const v=note(fic);if(t.value!==v){const p=t.selectionStart;t.value=v;if(document.activeElement===t)t.setSelectionRange(p,p)}}}
+  return{note,say,run,write(id,t){typed=Date.now();put(id,t,Date.now());clearTimeout(tm);tm=setTimeout(run,1500)},push(){clearTimeout(tm);run()},
+    async use(c){if(!c?.t||!c.r||!c.k){cf=null;say();return}if(cf&&cf.t===c.t&&cf.k===c.k&&cf.r===c.r)return;key=await crypto.subtle.importKey('raw',un(c.k),'AES-GCM',false,['encrypt','decrypt']);cf=c;run()}}
+})();
 const store={get:()=>{try{return localStorage.getItem(K)}catch{return null}},set:v=>{try{v?localStorage.setItem(K,v):localStorage.removeItem(K)}catch{}}};
 const own=location.hostname.split('.')[0],repo=location.pathname.split('/')[1];
 const SRC=location.hostname.endsWith('.github.io')?`https://raw.githubusercontent.com/${own}/${repo&&!repo.includes('.')?repo:location.hostname}/donnees/data.enc`:'donnees/data.enc';
@@ -362,7 +397,7 @@ async function derive(code){const k=await crypto.subtle.importKey('raw',new Text
 async function open(k){const key=await crypto.subtle.importKey('raw',un(k),'AES-GCM',false,['decrypt']);
   return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:un(enc.iv)},key,un(enc.data))))}
 function show(d){cur=d.state;days=Object.values(d.days).sort((a,b)=>a.date<b.date?-1:1);let acc={};reads=d.reads.map(r=>{acc={...acc,...r.d};return{at:r.at,total:r.total,d:acc}});
-  if(cur?.mods?.length&&(!reads.length||reads.at(-1).at<cur.at))reads.push({at:cur.at,total:cur.total,d:Object.fromEntries(live().map(m=>[m.id,m.downloads])),same:1});events=d.events.slice(0,30);reps=d.reports;ex=d.extras;const U=x=>/^(data:|https?:)/.test(x)?x:IB+x;for(const f of Object.values(ex.fiches||{})){if(f.icon)f.icon=U(f.icon);if(f.shots)f.shots=f.shots.map(U)}$('lock').hidden=true;all()}
+  if(cur?.mods?.length&&(!reads.length||reads.at(-1).at<cur.at))reads.push({at:cur.at,total:cur.total,d:Object.fromEntries(live().map(m=>[m.id,m.downloads])),same:1});events=d.events.slice(0,30);reps=d.reports;ex=d.extras;const U=x=>/^(data:|https?:)/.test(x)?x:IB+x;for(const f of Object.values(ex.fiches||{})){if(f.icon)f.icon=U(f.icon);if(f.shots)f.shots=f.shots.map(U)}$('lock').hidden=true;sync.use(d.sync);all()}
 async function refresh(){
   try{const r=await fetch(SRC+'?t='+Math.floor(Date.now()/6e4),{cache:'no-store'});
     if(!r.ok)throw r.status;enc=await r.json()}
@@ -374,6 +409,6 @@ async function refresh(){
 $('lf').onsubmit=async e=>{e.preventDefault();$('lerr').textContent='Ouverture…';
   try{const k=await derive($('code').value.trim());show(await open(k));raw=k;seen=enc.iv;store.set(k);$('code').value='';$('lerr').textContent=''}catch{$('lerr').textContent='Ce code ne correspond pas. Vérifie APP_CODE.'}};
 $('out').onclick=()=>{store.set(null);location.reload()};
-refresh();setInterval(()=>{if(!document.hidden)refresh()},120000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh()});
+refresh();setInterval(()=>{if(!document.hidden)refresh()},120000);setInterval(()=>{if(!document.hidden)sync.run()},60000);document.addEventListener('visibilitychange',()=>{if(!document.hidden)refresh();sync.run()});addEventListener('online',()=>sync.run());
 }
 </script></body></html>

@@ -207,6 +207,14 @@ if (env('DEPART')) {                       // anciens relevés : complète les j
   for (const [d, v] of Object.entries(s.days || {})) if (!db.days[d]) db.days[d] = v;
   if (!db.state) { db.state = s.state; db.reads = s.reads || []; db.reports = s.reports || {}; db.extras = s.extras || {}; db.events = s.events || []; db.steps = s.steps || {}; db.feat = s.feat || {}; }
 }
+// Notes partagées entre appareils : la clé du dépôt de notes voyage chiffrée avec les chiffres
+const SYNC = env('SYNC_TOKEN'), SREPO = env('SYNC_REPO') || `${env('GITHUB_REPOSITORY_OWNER')}/mes-mods-notes`;
+if (SYNC) {
+  const k = await wc.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode('modhub-notes'), iterations: IT }, await wc.subtle.importKey('raw', new TextEncoder().encode(CODE), 'PBKDF2', false, ['deriveBits']), 256);
+  db.sync = { t: SYNC, r: SREPO, k: b64(k), ...(env('SYNC_API') ? { api: env('SYNC_API') } : {}) };
+  const q = await fetch(`${env('SYNC_API') || 'https://api.github.com'}/repos/${SREPO}`, { headers: { Authorization: 'Bearer ' + SYNC, Accept: 'application/vnd.github+json', 'User-Agent': 'releve' } }).then(r => r.status).catch(() => 0);
+  console.log(q === 200 ? 'Notes partagées : prêtes.' : q ? `::warning title=Notes non partagées::La clé SYNC_TOKEN n'ouvre pas le dépôt mes-mods-notes (code ${q}).` : 'Notes partagées : GitHub ne répond pas.');
+} else delete db.sync;
 const id = createHash('sha256').update([EMAIL, PASS, CODE].join('\n')).digest('hex'), manual = env('EVENEMENT') === 'workflow_dispatch';
 // Relevé rapide toutes les 15 min (téléchargements, étapes, notes, mises en avant) ; messages et pages publiques une fois par heure
 const complet = manual || !(db.complet > Date.now() - 52 * 6e4);
