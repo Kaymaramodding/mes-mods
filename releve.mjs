@@ -23,14 +23,19 @@ const key = async salt => wc.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256',
 let salt = wc.getRandomValues(new Uint8Array(16));
 async function load() {
   if (!existsSync(FILE)) return null;
-  const e = JSON.parse(readFileSync(FILE, 'utf8')); salt = un64(e.salt);
+  let e; try { e = JSON.parse(readFileSync(FILE, 'utf8')); salt = un64(e.salt); un64(e.data); }
+  catch { if (parfois()) await notify('Historique illisible', "Rien n'a été effacé. Il faut remettre une sauvegarde.", 'high'); stop("le fichier d'historique est abîmé. Rien n'a été écrasé. Lance une restauration : restaurer AAAA-MM-JJ"); }
   try { return JSON.parse(new TextDecoder().decode(await wc.subtle.decrypt({ name: 'AES-GCM', iv: un64(e.iv) }, await key(salt), un64(e.data)))); }
   catch { stop("APP_CODE ne correspond pas aux données déjà enregistrées. Remets l'ancien code. Rien n'a été effacé."); }
 }
+const parfois = () => { const n = paris(); return [9, 13, 18].includes(n.hour) && +n.at.slice(14, 16) < 15; };   // panne grave : pas plus de 3 messages par jour
+let avant = { days: [], reads: 0 };                         // ce qu'il y avait avant : un enregistrement ne peut jamais en contenir moins
 async function save(d) {
+  if (avant.days.some(x => !d.days[x]) || d.reads.length < avant.reads) { if (parfois()) await notify('Enregistrement bloqué', "Des jours d'historique manquaient. Rien n'a été écrasé.", 'high'); stop("des jours d'historique manquent. Rien n'a été écrasé."); }
   const iv = wc.getRandomValues(new Uint8Array(12));
   const data = await wc.subtle.encrypt({ name: 'AES-GCM', iv }, await key(salt), new TextEncoder().encode(JSON.stringify(d)));
   writeFileSync(FILE, JSON.stringify({ v: 1, salt: b64(salt), iv: b64(iv), it: IT, data: b64(data) }));
+  avant = { days: Object.keys(d.days), reads: d.reads.length };
 }
 
 // ---------- Heure de Paris ----------
@@ -64,7 +69,7 @@ const PRIO = { default: 3, high: 4, max: 5 };
 async function notify(title, body, prio = 'default', tag = 'warning', id = '') {
   if (!TOPIC || !PUSH) return;
   try {
-    const r = await fetch(NTFY, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topic: TOPIC, title, message: body, priority: PRIO[prio], tags: [tag], ...(env('APP_URL') ? { click: env('APP_URL') + (id ? '#mod-' + id : '') } : {}) }) });
+    const r = await fetch(NTFY, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topic: TOPIC, title, message: body, priority: PRIO[prio], tags: [tag], ...(env('APP_URL') ? { click: env('APP_URL') + (id ? (id[0] === '#' ? id : '#mod-' + id) : '') } : {}) }) });
     if (!r.ok) console.log('Notification non envoyée (' + r.status + ').');
   } catch { console.log('Notification non envoyée.'); }
 }
@@ -199,31 +204,90 @@ function parseMoney(tables, now, old) {
   return out;
 }
 
+// ---------- Dépôt privé des notes : réglages, calendrier et sauvegardes ----------
+const SYNC = env('SYNC_TOKEN'), SREPO = env('SYNC_REPO') || `${env('GITHUB_REPOSITORY_OWNER')}/mes-mods-notes`, API = env('SYNC_API') || 'https://api.github.com';
+const gh = (p, o = {}) => fetch(`${API}/repos/${SREPO}${p}`, { ...o, headers: { Authorization: 'Bearer ' + SYNC, Accept: o.brut ? 'application/vnd.github.raw+json' : 'application/vnd.github+json', 'User-Agent': 'releve', ...(o.body ? { 'Content-Type': 'application/json' } : {}) } }).catch(() => ({ status: 0, ok: false }));
+async function depose(nom, octets) {                       // crée ou remplace un fichier, avec nouvel essai si quelqu'un écrit en même temps
+  for (let i = 0; i < 4; i++) {
+    const a = await gh('/contents/' + nom), sha = a.ok ? (await a.json()).sha : undefined;
+    const q = await gh('/contents/' + nom, { method: 'PUT', body: JSON.stringify({ message: 'Sauvegarde', content: Buffer.from(octets).toString('base64'), ...(sha ? { sha } : {}) }) });
+    if (q.ok) return true; if (![409, 422].includes(q.status)) return false;
+    await new Promise(z => setTimeout(z, 600 + i * 700));
+  }
+  return false;
+}
+const lire = async nom => { const q = await gh('/contents/' + nom, { brut: 1 }); return q.ok ? Buffer.from(await q.arrayBuffer()) : null; };
+const liste = async () => { const q = await gh('/contents/sauvegardes'); return q.ok ? (await q.json()).filter(f => /^\d{4}-\d{2}-\d{2}(-notes)?\.enc$/.test(f.name)) : q.status === 404 ? [] : null; };
+const ordre = (() => { try { return JSON.parse(readFileSync(env('GITHUB_EVENT_PATH'), 'utf8')).inputs?.auto || ''; } catch { return ''; } })();
+const rest = /^\s*restaurer\b/i.test(ordre);
+if (rest) {                                                // « restaurer 2027-01-15 » dans la case de Run workflow
+  const f = ordre.match(/(\d{4})-(\d{2})-(\d{2})/), g = ordre.match(/(\d{1,2})\/(\d{1,2})\/(\d{4})/), j = f ? f[0] : g ? `${g[3]}-${g[2].padStart(2, '0')}-${g[1].padStart(2, '0')}` : '';
+  const annule = /annuler/i.test(ordre), q = annule && SYNC && await gh('/contents/sauvegardes'), der = q && q.ok ? (await q.json()).map(x => x.name).filter(x => /^avant-restauration-/.test(x)).sort().at(-1) : '';
+  if (!SYNC || (!j && !der)) stop(annule ? 'aucune restauration à annuler.' : 'écris par exemple : restaurer 2027-01-15');
+  const copie = await lire(`sauvegardes/${annule ? der : j + '.enc'}`);
+  if (!copie) stop(`aucune sauvegarde du ${j}. Dates disponibles : ${((await liste()) || []).filter(x => !/notes/.test(x.name)).map(x => x.name.slice(0, 10)).sort().join(', ') || 'aucune'}`);
+  if (existsSync(FILE) && !await depose(`sauvegardes/avant-restauration-${Date.now()}.enc`, readFileSync(FILE))) stop("l'état actuel n'a pas pu être mis de côté. Rien n'a été changé.");
+  mkdirSync(FILE.replace(/[^/]*$/, '') || '.', { recursive: true }); writeFileSync(FILE, copie);
+  if (/notes/i.test(ordre)) { const n = await lire(`sauvegardes/${j}-notes.enc`); if (!n || !await depose('notes.enc', n)) stop('les notes de cette date ne peuvent pas être remises.'); }
+  console.log(annule ? 'Restauration annulée.' : `Sauvegarde du ${j} remise en place.`);
+} else if (SYNC && !existsSync(FILE) && (await liste())?.length) stop("l'historique a disparu alors que des sauvegardes existent. Rien n'a été créé. Lance une restauration : restaurer AAAA-MM-JJ");
+
 // ---------- Programme ----------
 const db = await load() || { state: null, days: {}, reads: [], events: [], reports: {}, extras: {} };
-db.steps ??= {}; db.feat ??= {};
+db.steps ??= {}; db.feat ??= {}; db.attente ??= []; db.rappels ??= {}; db.extras.delais ??= [];
+avant = { days: Object.keys(db.days), reads: db.reads.length };
 if (env('DEPART')) {                       // anciens relevés : complète les jours absents, n'écrase rien
   let s; try { const b = Buffer.from(env('DEPART'), 'base64'); s = JSON.parse((b[0] === 0x1f ? gunzipSync(b) : b).toString('utf8')); } catch { stop('le secret DEPART est incomplet. Recopie tout le fichier DEPART.txt.'); }
   for (const [d, v] of Object.entries(s.days || {})) if (!db.days[d]) db.days[d] = v;
   if (!db.state) { db.state = s.state; db.reads = s.reads || []; db.reports = s.reports || {}; db.extras = s.extras || {}; db.events = s.events || []; db.steps = s.steps || {}; db.feat = s.feat || {}; }
 }
 // Notes partagées entre appareils : la clé du dépôt de notes voyage chiffrée avec les chiffres
-const SYNC = env('SYNC_TOKEN'), SREPO = env('SYNC_REPO') || `${env('GITHUB_REPOSITORY_OWNER')}/mes-mods-notes`;
 if (SYNC) {
   const k = await wc.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode('modhub-notes'), iterations: IT }, await wc.subtle.importKey('raw', new TextEncoder().encode(CODE), 'PBKDF2', false, ['deriveBits']), 256);
-  db.sync = { t: SYNC, r: SREPO, k: b64(k), ...(env('SYNC_API') ? { api: env('SYNC_API') } : {}) };
-  const q = await fetch(`${env('SYNC_API') || 'https://api.github.com'}/repos/${SREPO}`, { headers: { Authorization: 'Bearer ' + SYNC, Accept: 'application/vnd.github+json', 'User-Agent': 'releve' } }).then(r => r.status).catch(() => 0);
+  db.sync = { t: SYNC, r: SREPO, k: b64(k), ...(env('SYNC_API') ? { api: API } : {}) };
+  const q = (await gh('')).status;
   console.log(q === 200 ? 'Notes partagées : prêtes.' : q ? `::warning title=Notes non partagées::La clé SYNC_TOKEN n'ouvre pas le dépôt mes-mods-notes (code ${q}).` : 'Notes partagées : GitHub ne répond pas.');
+  const n = q === 200 && await lire('notes.enc');
+  if (n) try {
+    const e = JSON.parse(n.toString('utf8')), K = await wc.subtle.importKey('raw', k, 'AES-GCM', false, ['decrypt']);
+    const kv = JSON.parse(new TextDecoder().decode(await wc.subtle.decrypt({ name: 'AES-GCM', iv: un64(e.iv) }, K, un64(e.data)))).kv || {};
+    db.reg = kv.reg?.v || {}; db.cal = Object.entries(kv).filter(([c, x]) => c.startsWith('ev:') && x.v).map(([c, x]) => ({ id: c.slice(3), ...x.v }));
+    console.log('Réglages et calendrier : lus.');
+  } catch { console.log('Réglages et calendrier : illisibles cette fois, les derniers connus sont gardés.'); }
 } else delete db.sync;
+// Réglages choisis sur le site (ou valeurs habituelles)
+const ent = (v, d, a, b) => Number.isFinite(+v) && +v >= a && +v <= b ? +v : d, reg = { n: {}, mute: [], ...(db.reg || {}) };
+const PM = ent(reg.pm, 5e4, 1e3, 1e7), PT = ent(reg.pt, 5e5, 1e4, 1e8), PE = ent(reg.pe, 50, 1, 1e5), BH = ent(reg.bh, 20, 0, 23), Q1 = ent(reg.q1, 22, 0, 23), Q2 = ent(reg.q2, 8, 0, 23);
+const calme = () => { const h = paris().hour; return !!+reg.q && Q1 !== Q2 && (Q1 < Q2 ? h >= Q1 && h < Q2 : h >= Q1 || h < Q2); };
+// Alerte : [titre, texte, priorité, icône, mod, type]. Rend celles à envoyer, garde les autres pour le matin.
+function trie(l) {
+  l = l.filter(a => reg.n[a[5]] !== 0 && !(reg.mute || []).includes(a[4]));
+  if (!PUSH) return [];
+  if (calme()) { db.attente = [...db.attente, ...l].slice(-40); return []; }
+  const o = [...db.attente, ...l]; db.attente = []; return o;
+}
+// Rappels du calendrier : toujours à l'heure choisie, même pendant les heures calmes
+const instant = (j, h) => { const u = Date.parse(`${j}T${h}:00Z`), p = paris(new Date(u)); return u - (Date.parse(p.at.slice(0, 19) + 'Z') - u); };
+if (reg.n.cal !== 0) for (const e of db.cal || []) {
+  if (!e.r || !/^\d{4}-\d{2}-\d{2}$/.test(e.j)) continue;
+  const veille = new Date(Date.parse(e.j + 'T12:00:00Z') - 864e5).toISOString().slice(0, 10), h = /^\d{2}:\d{2}$/.test(e.h) ? e.h : '';
+  const t = e.r === 'j' ? instant(veille, '18:00') : !h ? instant(e.j, '08:00') : instant(e.j, h) - (e.r === '60' ? 36e5 : 0), c = [e.id, e.j, h, e.r].join('|');
+  if (!(t <= Date.now() && Date.now() - t < 12 * 36e5) || db.rappels[c]) continue;
+  db.rappels[c] = Date.now();
+  const q = new Date(e.j + 'T12:00:00Z').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }) + (h ? ' à ' + h.replace(':', ' h ').replace(/ 00$/, '').replace(/^0/, '') : '');
+  await notify(`${e.r === 'j' ? 'Demain' : e.r === '60' ? 'Bientôt' : "Aujourd'hui"} : ${String(e.t).slice(0, 80)}`, q + (e.d ? '\n' + String(e.d).slice(0, 300) : ''), 'high', { v: 'movie_camera', m: 'tractor' }[e.c] || 'calendar', '#calendrier');
+}
+for (const [c, t] of Object.entries(db.rappels)) if (Date.now() - t > 60 * 864e5) delete db.rappels[c];
 const id = createHash('sha256').update([EMAIL, PASS, CODE].join('\n')).digest('hex'), manual = env('EVENEMENT') === 'workflow_dispatch';
 // Relevé rapide toutes les 15 min (téléchargements, étapes, notes, mises en avant) ; messages et pages publiques une fois par heure
 const complet = manual || !(db.complet > Date.now() - 52 * 6e4);
-if (db.refus === id && !manual) { console.log('Identifiants déjà refusés par le ModHub : aucun nouvel essai, pour protéger ton compte.'); process.exit(0); }
+if (db.refus === id && !manual) { console.log('Identifiants déjà refusés par le ModHub : aucun nouvel essai, pour protéger ton compte.'); await save(db); process.exit(0); }
 
 const fail = async (msg) => {
   const already = db.state?.problem === msg;
   db.state = { ...(db.state || { mods: [], total: 0, at: paris().at }), problem: msg };
-  await save(db); if (!already) await notify('Relevé ModHub impossible', msg, 'high');
+  const o = trie(already ? [] : [['Relevé ModHub impossible', msg, 'high', 'warning', '', 'pa']]);
+  await save(db); for (const a of o) await notify(...a);
   console.log('::error title=Relevé impossible::' + msg); process.exit(0);
 };
 const browser = await chromium.launch(env('CHROME') ? { executablePath: env('CHROME') } : { channel: 'chrome' });
@@ -243,6 +307,11 @@ try {
       const ev = (o) => db.events.unshift({ at: now.at, ...o });
       const steps = db.steps, gap = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5), jours = n => n + (n > 1 ? ' jours' : ' jour');
       const addStep = (i, s, n) => { const l = steps[i] ??= [], p = l.at(-1), k = p ? gap(p.d, now.date) : 0; l.push({ t: Fr(s), d: now.date, n: n || (/^live$/i.test(s) && l.length ? jours(gap(l[0].d, now.date)) + ' au total' : k > 0 ? 'après ' + jours(k) : '') }); steps[i] = l.slice(-20); };
+      // Délais : attente avant le test, durée du test jusqu'à la réponse, et temps total
+      const duree = (m, a, b) => { const l = steps[m.id] || [], x = (k, d) => { const n = gap(d, now.date); if (n >= 0 && n < 200) db.extras.delais = [...db.extras.delais, { u: !!m.isUpdate, [k]: n, d: now.date }].slice(-90); }, T = s => /testing/i.test(s), fin = /review|pending\s*release|^live$/i.test(b); if (!l.length) return;
+        if (/^pending$/i.test(a) && T(b)) x('w', l.at(-1).d);
+        if (T(a) && fin) { let i = l.length - 1; while (i > 0 && /^Test/.test(l[i - 1].t)) i--; if (/^Test/.test(l[i].t)) x('t', l[i].d); }
+        if (/pending\s*release/i.test(b) || (/^live$/i.test(b) && T(a))) x('all', l[0].d); };
       const twin = o => live.find(m => m.name === o.name && m.game === o.game);
       for (const m of mods) { const o = first ? m : old[m.id]; if (!/^live$/i.test(m.state) && o && !steps[m.id]) steps[m.id] = [{ t: Fr(step(o)), d: /^\d{4}-/.test(o.upd) ? o.upd : now.date }]; }
       const oldAvis = db.extras.avis || {};
@@ -250,34 +319,35 @@ try {
         for (const m of mods) {
           const o = old[m.id], a = o ? step(o) : '', b = step(m);
           if (a !== b || (/review/i.test(b) && o.upd !== m.upd)) {
-            ev({ id: m.id, name: m.name, from: a, to: b, note: '' });
-            let n = 0; if (!/^live$/i.test(b)) { const items = await report(page, m.id); if (items.length) { db.reports[m.id] = { at: now.at, items }; n = items.length; } else delete db.reports[m.id]; }
+            ev({ id: m.id, name: m.name, from: a, to: b, note: '', ...(/^live$/i.test(b) ? { neuf: 1 } : {}) });
+            let n = 0; if (!/^live$/i.test(b)) { const items = await report(page, m.id); const w = db.reports[m.id]; if (items.length) { db.reports[m.id] = { at: now.at, ref: /review/i.test(b) ? now.at : w?.ref || w?.at || now.at, items }; n = items.length; } else delete db.reports[m.id]; }
+            duree(m, a, b);
             addStep(m.id, b, /review/i.test(b) && n ? n + (n > 1 ? ' points à corriger' : ' point à corriger') : '');
-            alerts.push(/review/i.test(b) ? [`Refusé : ${m.name}`, n ? "Le rapport de GIANTS est dans l'appli." : 'Ouvre la fiche du mod sur le ModHub.', 'high', 'x', m.id]
-              : /pending\s*release/i.test(b) ? [`Validé : ${m.name}`, 'En attente de sortie.', 'high', 'white_check_mark', m.id]
-              : /^live$/i.test(b) ? [`En ligne : ${m.name}`, 'Ton mod est sorti sur le ModHub.', 'high', 'white_check_mark', m.id]
-              : [m.name, o ? `Nouvelle étape : ${fr(b)}` : `Nouveau dans ta liste : ${fr(b)}`, 'high', 'warning', m.id]);
+            alerts.push(/review/i.test(b) ? [`Refusé : ${m.name}`, n ? n + (n > 1 ? ' points' : ' point') + " à corriger. Ils sont à cocher sur ton site." : 'Ouvre la fiche du mod sur le ModHub.', 'high', 'x', m.id, 'no']
+              : /pending\s*release/i.test(b) ? [`Validé : ${m.name}`, 'En attente de sortie.', 'high', 'white_check_mark', m.id, 'ok']
+              : /^live$/i.test(b) ? [`En ligne : ${m.name}`, 'Ton mod est sorti sur le ModHub.', 'high', 'white_check_mark', m.id, 'ok']
+              : [m.name, o ? `Nouvelle étape : ${fr(b)}` : `Nouveau dans ta liste : ${fr(b)}`, 'high', 'warning', m.id, 'st']);
           }
           if (o && /^live$/i.test(m.state) && /^live$/i.test(o.state)) {
-            const say = (t, prio = 'default', tag = 'warning') => { ev({ id: m.id, name: m.name, text: t }); alerts.push([m.name, t, prio, tag, m.id]); };
-            const k = Math.floor(m.downloads / 5e4); if (k > Math.floor(o.downloads / 5e4)) say(`${F(k * 5e4)} téléchargements atteints`, 'default', 'tada');
-            if (o.rating !== m.rating && m.rating > 0) { const was = o.rating >= 4, is = m.rating >= 4; say((o.rating > 0 ? `Note ${N1(o.rating)} → ${N1(m.rating)}` : `Première note : ${N1(m.rating)}`) + (was === is ? '' : is ? ', bonus de +50 % gagné' : ', bonus de +50 % perdu'), was === is ? 'default' : 'high'); }
+            const say = (t, type, prio = 'default', tag = 'warning') => { ev({ id: m.id, name: m.name, text: t }); alerts.push([m.name, t, prio, tag, m.id, type]); };
+            const k = Math.floor(m.downloads / PM); if (k > Math.floor(o.downloads / PM)) say(`${F(k * PM)} téléchargements atteints`, 'pm', 'default', 'tada');
+            if (o.rating !== m.rating && m.rating > 0) { const was = o.rating >= 4, is = m.rating >= 4; say((o.rating > 0 ? `Note ${N1(o.rating)} → ${N1(m.rating)}` : `Première note : ${N1(m.rating)}`) + (was === is ? '' : is ? ', bonus de +50 % gagné' : ', bonus de +50 % perdu'), was === is || reg.n.bo === 0 ? 'rt' : 'bo', was === is ? 'default' : 'high'); }
           }
         }
         for (const o of Object.values(old)) if (!/^live$/i.test(o.state) && !mods.some(m => m.id === o.id)) {
           const t = twin(o), s = step(o);
           if (t && o.isUpdate && /pending\s*release/i.test(s)) {           // la mise à jour validée a remplacé la version en ligne
-            ev({ id: t.id, name: o.name, from: s, to: 'Live', note: '' }); alerts.push([`Mise à jour en ligne : ${o.name}`, 'La nouvelle version est sortie sur le ModHub.', 'high', 'white_check_mark', t.id]);
-            addStep(o.id, 'Live'); steps[t.id] = [...(steps[t.id] || []), ...steps[o.id]].slice(-20); if (db.extras.fiches?.[t.id]) db.extras.fiches[t.id].lu = 0;
-          } else { ev({ id: o.id, name: o.name, from: s, to: 'Retiré de la liste', note: '' }); alerts.push([o.name, `N'est plus dans ta liste de tests (était : ${fr(s)})`]); }
+            ev({ id: t.id, name: o.name, from: s, to: 'Live', note: '', maj: 1 }); alerts.push([`Mise à jour en ligne : ${o.name}`, 'La nouvelle version est sortie sur le ModHub.', 'high', 'white_check_mark', t.id, 'ok']);
+            addStep(o.id, 'Live'); steps[o.id].at(-1).t = 'Mise à jour en ligne'; steps[t.id] = [...(steps[t.id] || []), ...steps[o.id]].slice(-20); if (db.extras.fiches?.[t.id]) db.extras.fiches[t.id].lu = 0;
+          } else { ev({ id: o.id, name: o.name, from: s, to: 'Retiré de la liste', note: '' }); alerts.push([o.name, `N'est plus dans ta liste de tests (était : ${fr(s)})`, 'default', 'warning', o.id, 'st']); }
           delete db.reports[o.id]; delete steps[o.id]; if (db.extras.fiches) delete db.extras.fiches[o.id];
         }
-        const k = Math.floor(total / 5e5); if (k > Math.floor(prev / 5e5)) { const t = `${F(k * 5e5)} téléchargements au total`; ev({ id: 'total', name: 'Tous mes mods', text: t }); alerts.push(['Palier atteint', t, 'high', 'tada']); }
+        const k = Math.floor(total / PT); if (k > Math.floor(prev / PT)) { const t = `${F(k * PT)} téléchargements au total`; ev({ id: 'total', name: 'Tous mes mods', text: t }); alerts.push(['Palier atteint', t, 'high', 'tada', '', 'pm']); }
       }
       for (const i of blue || []) if (!db.feat[i]) {
         const m = live.find(x => x.id === i); if (!m) continue;
         if (!db.featLu) db.feat[i] = 'avant';                                // déjà en avant au premier relevé : date inconnue
-        else { db.feat[i] = now.at; ev({ id: i, name: m.name, text: 'Mis en avant par Farming Simulator' }); alerts.unshift([`Mis en avant : ${m.name}`, 'Farming Simulator met ton mod en avant !', 'max', 'star', i]); }
+        else { db.feat[i] = now.at; ev({ id: i, name: m.name, text: 'Mis en avant par Farming Simulator' }); alerts.unshift([`Mis en avant : ${m.name}`, 'Farming Simulator met ton mod en avant !', 'max', 'star', i, 'ft']); }
       }
       if (blue) { db.featLu = 1; console.log('Mods mis en avant repérés : ' + blue.length); }
       for (const m of mods) if (db.feat[m.id]) m.feat = db.feat[m.id];
@@ -291,16 +361,18 @@ try {
 
       // Gains : à chaque relevé
       const mt = await tableWith(page, '/rewards.php?page=rewards', t => !!cut(t, /last\s*month/i) && t.some(r => /modId=/.test(r.h.join(' ')))), mo = mt && parseMoney(mt, now, db.extras.money);
-      if (mo) { const w = db.extras.money; mo.moved = w && w.cur === mo.cur && w.total === mo.total ? w.moved || w.at : now.at; console.log('Gains : lus, ' + (mo.moved === now.at ? 'montant nouveau.' : 'montant inchangé chez GIANTS.')); db.extras.money = mo; }
+      if (mo) { const w = db.extras.money; mo.moved = w && w.cur === mo.cur && w.total === mo.total ? w.moved || w.at : now.at; console.log('Gains : lus, ' + (mo.moved === now.at ? 'montant nouveau.' : 'montant inchangé chez GIANTS.'));
+        const g = Math.floor(mo.cur / PE); if (w && w.month === mo.month && g > Math.floor(w.cur / PE)) { const t = `${F(g * PE)} € gagnés ce mois-ci`; ev({ id: 'gains', name: 'Mes gains', text: t }); alerts.push(['Palier de gains', t, 'default', 'moneybag', '#stats', 'pe']); }
+        db.extras.money = mo; }
       else console.log('::warning title=Gains non lus::' + (mt ? 'Le tableau des gains ne correspond pas à son total.' : "Le tableau des gains est introuvable.") + await shape(page));
-      // Une fois par jour à partir de 20 h (et au premier lancement) : récompenses, bilan
-      const soir = now.hour >= 20 && db.bilan !== now.date;
+      // Une fois par jour à l'heure du bilan (et au premier lancement) : récompenses, bilan
+      const soir = now.hour >= BH && db.bilan !== now.date;
       if (soir || manual || !db.extras.awards) {
         const at = await tableWith(page, '/awards.php?page=awards', t => !!cut(t, /^award/i)), aw = pick(at, /^award/i);
         if (!aw) console.log('::warning title=Récompenses non lues::Tableau introuvable.' + await shape(page));
         if (aw) {
           const list = aw.slice(1).map(r => ({ name: r.c[0], status: r.c[1], date: /^\d{4}-/.test(r.c[2]) ? r.c[2] : '' }));
-          for (const x of db.extras.awards?.list || []) { const y = list.find(z => z.name === x.name); if (y && y.status !== x.status) { const n = 'Récompense ' + (AWN[y.name] || y.name), t = AWS[y.status] || y.status; ev({ id: 'award', name: n, text: t }); alerts.push([n, t, 'high', 'trophy']); } }
+          for (const x of db.extras.awards?.list || []) { const y = list.find(z => z.name === x.name); if (y && y.status !== x.status) { const n = 'Récompense ' + (AWN[y.name] || y.name), t = AWS[y.status] || y.status; ev({ id: 'award', name: n, text: t }); alerts.push([n, t, 'high', 'trophy', '', 'aw']); } }
           db.extras.awards = { at: now.at, list };
         }
       }
@@ -310,7 +382,7 @@ try {
       if (!ib) console.log('::warning title=Messages non lus::Tableau introuvable.' + await shape(page));
       if (ib) {
         const list = ib.slice(1).filter(r => /ticketId=\d+/.test(r.h.join(' '))).filter((r, i, t) => !(i && r.c[1] === '-' && r.c[3] === t[i - 1].c[3])).slice(0, 10).map(r => ({ id: r.h.join(' ').match(/ticketId=(\d+)/)[1], subject: r.c[0], mod: r.c[1] === '-' ? '' : r.c[1], replies: num(r.c[2]) || 0, date: r.c[3].slice(0, 16) }));
-        const was = db.extras.inbox?.list; if (was) { const mx = Math.max(0, ...was.map(x => +x.id)); for (const x of list) { const y = was.find(z => z.id === x.id); if (y ? x.replies > y.replies : +x.id > mx) { ev({ id: 'msg', name: 'Message GIANTS', text: x.subject }); alerts.push(['Message GIANTS', x.subject, 'high', 'envelope']); } } }
+        const was = db.extras.inbox?.list; if (was) { const mx = Math.max(0, ...was.map(x => +x.id)); for (const x of list) { const y = was.find(z => z.id === x.id); if (y ? x.replies > y.replies : +x.id > mx) { ev({ id: 'msg', name: 'Message GIANTS', text: x.subject }); alerts.push(['Message GIANTS', x.subject, 'high', 'envelope', '', 'msg']); } } }
         db.extras.inbox = { at: now.at, list };
       }
       }
@@ -318,7 +390,7 @@ try {
         db.bilan = now.date;
         const p = Object.values(db.days).filter(x => !x.est && x.date < now.date).sort((a, b) => a.date < b.date ? 1 : -1)[0];
         const best = p ? live.map(m => [m.name, m.downloads - (p.d[m.id] ?? m.downloads)]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).slice(0, 3) : [];
-        alerts.push(['Bilan du jour', `${F(total)} téléchargements` + (p ? `, +${F(total - p.total)} depuis le ${p.date.slice(8)}/${p.date.slice(5, 7)}` : '. Le premier écart arrive demain.') + (best.length ? '\n' + best.map(x => `${x[0]} : +${F(x[1])}`).join('\n') : ''), 'default', 'tractor']);
+        alerts.push(['Bilan du jour', `${F(total)} téléchargements` + (p ? `, +${F(total - p.total)} depuis le ${p.date.slice(8)}/${p.date.slice(5, 7)}` : '. Le premier écart arrive demain.') + (best.length ? '\n' + best.map(x => `${x[0]} : +${F(x[1])}`).join('\n') : ''), 'default', 'tractor', '', 'bil']);
       }
     }
   }
@@ -329,7 +401,7 @@ try {
       db.complet = Date.now();
       const ctx = await browser.newContext({ locale: 'fr-FR', viewport: { width: 1280, height: 900 } }), pub = await pubPage(ctx), list = {};
       for (const g of new Set(live.map(m => m.game === 'FS22' ? 'fs2022' : 'fs2025'))) Object.assign(list, await publicList(pub, g));
-      for (const m of live) { const x = list[m.id]?.avis; if (!x) continue; if (av[m.id] && av[m.id] !== x) { const t = `Passe de ${av[m.id]} à ${x} avis`; db.events.unshift({ at: now.at, id: m.id, name: m.name, text: t }); alerts.push([m.name, t, 'default', 'warning', m.id]); } av[m.id] = x; }
+      for (const m of live) { const x = list[m.id]?.avis; if (!x) continue; if (av[m.id] && av[m.id] !== x) { const t = `Passe de ${av[m.id]} à ${x} avis`; db.events.unshift({ at: now.at, id: m.id, name: m.name, text: t }); alerts.push([m.name, t, 'default', 'warning', m.id, 'rt']); } av[m.id] = x; }
       const icons = {}; for (const m of live) if (list[m.id]?.src) icons[m.id] = await pub.img.get(list[m.id].src);
       const due = live.filter(m => !(F0[m.id]?.lu > Date.now() - WEEK) || (!F0[m.id].shots && F0[m.id].lu < Date.now() - 864e5)).sort((a, b) => (F0[a.id]?.lu || 0) - (F0[b.id]?.lu || 0)).slice(0, 40); let ok = 0;
       for (const m of due) {
@@ -347,6 +419,21 @@ try {
   console.log('Type de panne : ' + e.name);
 } finally { await browser.close(); }
 if (problem) await fail(problem);
+if (rest) { alerts = []; db.attente = []; db.sauve = { d: paris().date, at: db.sauve?.at || paris().at }; }                                     // après une restauration, pas d'avalanche d'anciennes nouvelles
+const jour = paris();
+if (SYNC && db.sauve?.d !== jour.date) {                   // une copie par jour, au premier relevé
+  await save(db);
+  let bon = await depose(`sauvegardes/${jour.date}.enc`, readFileSync(FILE)); const n = bon && await lire('notes.enc');
+  if (n) bon = await depose(`sauvegardes/${jour.date}-notes.enc`, n);
+  if (bon) {
+    db.sauve = { d: jour.date, at: jour.at }; const l = (await liste()) || [], garde = {}, lim = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+    for (const f of l) { const m = f.name.slice(0, 7), d = f.name.slice(0, 10); if (!garde[m] || d < garde[m]) garde[m] = d; }
+    for (const f of l) { const d = f.name.slice(0, 10); if (d < lim && garde[d.slice(0, 7)] !== d) await gh('/contents/sauvegardes/' + f.name, { method: 'DELETE', body: JSON.stringify({ message: 'Rangement', sha: f.sha }) }); }
+    console.log('Sauvegarde du jour : faite.');
+  } else { console.log("::warning title=Sauvegarde non faite::Le dépôt mes-mods-notes n'a pas accepté la copie. Nouvel essai au prochain relevé."); if (db.sauveKo !== jour.date) { db.sauveKo = jour.date; alerts.push(['Sauvegarde non faite', 'Nouvel essai au prochain relevé.', 'default', 'warning', '', 'pa']); } }
+}
+db.attente = db.attente.filter(a => a[0] !== 'Relevé ModHub impossible');   // réparé entre-temps
+const envoi = trie(alerts);
 await save(db);
-for (const a of alerts) await notify(...a);
+for (const a of envoi) await notify(...a);
 console.log('Relevé enregistré.');
