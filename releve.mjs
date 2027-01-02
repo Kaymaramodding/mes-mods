@@ -232,6 +232,25 @@ if (rest) {                                                // « restaurer 2027-
   console.log(annule ? 'Restauration annulée.' : `Sauvegarde du ${j} remise en place.`);
 } else if (SYNC && !existsSync(FILE) && (await liste())?.length) stop("l'historique a disparu alors que des sauvegardes existent. Rien n'a été créé. Lance une restauration : restaurer AAAA-MM-JJ");
 
+// ---------- Abonnés : Discord et YouTube par leur accès officiel, KingMods par le profil public. Une fois par heure. ----------
+const ABO = { dis: ['Discord', 'membres'], km: ['KingMods', 'abonnés'], yt: ['YouTube', 'abonnés'] };
+const nb = async (u) => { const q = await fetch(u, { signal: AbortSignal.timeout(20000) }); if (!q.ok) throw new Error('code ' + q.status); return q.json(); };
+async function abonnes(ctx, now, alerts) {
+  const a = db.extras.abo ??= { n: {}, j: {}, top: {} }, lus = [], pas = v => v < 1000 ? 100 : v < 1e4 ? 500 : v < 1e5 ? 5000 : 5e4;
+  const SRC = {
+    dis: async () => (await nb(`${env('DISCORD_API') || 'https://discord.com/api/v10'}/invites/F6nHU3AnK2?with_counts=true`)).approximate_member_count,
+    km: async () => { const p = await ctx.newPage(); try { await p.goto(`${env('KINGMODS') || 'https://www.kingmods.net'}/fr/profil/kaymara`, { waitUntil: 'domcontentloaded', timeout: 45000 }); return num(await p.getByText(/^\s*\d[\d\s]*\s+abonnés?\s*$/).first().innerText({ timeout: 15000 })); } finally { await p.close(); } },
+    ...(reg.yk ? { yt: async () => num((await nb(`${env('YT_API') || 'https://www.googleapis.com/youtube/v3'}/channels?part=statistics&forHandle=Kaymara&key=${encodeURIComponent(reg.yk)}`)).items?.[0]?.statistics?.subscriberCount ?? '') } : {}),
+  };
+  if (!reg.yk) delete a.n.yt;
+  for (const [k, f] of Object.entries(SRC)) try {
+    const v = await f(); if (!Number.isInteger(v) || v <= 0) throw new Error('vide');
+    const old = a.n[k]?.v; if (old > 50 && v < old / 2) throw new Error('chiffre anormal');
+    a.n[k] = { v, at: now.at }; (a.j[now.date] ??= {})[k] = v; lus.push(ABO[k][0]);
+    const s = pas(v), p = Math.floor(v / s) * s; if (a.top[k] && p > a.top[k]) alerts.push([`${F(p)} ${ABO[k][1]} sur ${ABO[k][0]}`, `Tu en as maintenant ${F(v)}.`, 'default', 'tada', '#abonnes', 'ab']); a.top[k] = Math.max(a.top[k] || 0, p);
+  } catch (e) { console.log(`Abonnés ${ABO[k][0]} : pas lus cette fois (${/^(code \d+|vide|chiffre anormal)$/.test(e.message) ? e.message : e.name}).`); }
+  console.log('Abonnés lus : ' + (lus.join(', ') || 'aucun') + '.');
+}
 // ---------- Programme ----------
 const db = await load() || { state: null, days: {}, reads: [], events: [], reports: {}, extras: {} };
 db.steps ??= {}; db.feat ??= {}; db.attente ??= []; db.rappels ??= {}; db.extras.delais ??= [];
@@ -400,6 +419,7 @@ try {
     if (complet) try {
       db.complet = Date.now();
       const ctx = await browser.newContext({ locale: 'fr-FR', viewport: { width: 1280, height: 900 } }), pub = await pubPage(ctx), list = {};
+      await abonnes(ctx, now, alerts);
       for (const g of new Set(live.map(m => m.game === 'FS22' ? 'fs2022' : 'fs2025'))) Object.assign(list, await publicList(pub, g));
       for (const m of live) { const x = list[m.id]?.avis; if (!x) continue; if (av[m.id] && av[m.id] !== x) { const t = `Passe de ${av[m.id]} à ${x} avis`; db.events.unshift({ at: now.at, id: m.id, name: m.name, text: t }); alerts.push([m.name, t, 'default', 'warning', m.id, 'rt']); } av[m.id] = x; }
       const icons = {}; for (const m of live) if (list[m.id]?.src) icons[m.id] = await pub.img.get(list[m.id].src);
